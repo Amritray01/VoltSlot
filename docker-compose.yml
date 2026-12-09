@@ -1,0 +1,72 @@
+services:
+  mysql-charger-slot:
+    image: mysql:8.4
+    container_name: mysql-charger-slot
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: charger_slot_db
+      MYSQL_USER: charger_user
+      MYSQL_PASSWORD: charger_pass
+      MYSQL_ROOT_PASSWORD: root_charger_pass
+    ports:
+      - "3307:3306"
+    volumes:
+      - charger_slot_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot_charger_pass"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - voltslot-net
+
+  mysql-grid-pricing:
+    image: mysql:8.4
+    container_name: mysql-grid-pricing
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: grid_pricing_db
+      MYSQL_USER: grid_user
+      MYSQL_PASSWORD: grid_pass
+      MYSQL_ROOT_PASSWORD: root_grid_pass
+    ports:
+      - "3308:3306"
+    volumes:
+      - grid_pricing_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot_grid_pass"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - voltslot-net
+
+  mysql-session-billing:
+    image: mysql:8.4
+    container_name: mysql-session-billing
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: session_billing_db
+      MYSQL_USER: session_user
+      MYSQL_PASSWORD: session_pass
+      MYSQL_ROOT_PASSWORD: root_session_pass
+    ports:
+      - "3309:3306"
+    volumes:
+      - session_billing_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot_session_pass"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - voltslot-net
+
+volumes:
+  charger_slot_data:
+  grid_pricing_data:
+  session_billing_data:
+
+networks:
+  voltslot-net:
+    driver: bridge
