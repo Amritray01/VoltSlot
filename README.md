@@ -4,6 +4,89 @@ A standard 5-service **Spring Boot 4.2.0 / Spring Cloud 2026.0.0** microservices
 
 ## Architecture
 
+### System Setup & Topology
+
+```mermaid
+flowchart TB
+    User["Driver / Browser (http://localhost:8080/)"]
+
+    subgraph GW["API Gateway & Discovery"]
+        Gateway["api-gateway (:8080) - WebFlux + CorrelationFilter + UI"]
+        Eureka["eureka-server (:8761) - Service Registry"]
+    end
+
+    subgraph Services["Domain Microservices (Spring Boot 4.2.0)"]
+        Session["session-billing-service (:8083)"]
+        Charger["charger-slot-service (:8081)"]
+        Grid["grid-pricing-service (:8082)"]
+    end
+
+    subgraph Docker["Docker Network: voltslot-net (MySQL 8.4)"]
+        DBSession[("session_billing_db (:3309)")]
+        DBCharger[("charger_slot_db (:3307)")]
+        DBGrid[("grid_pricing_db (:3308)")]
+    end
+
+    User -->|"HTTP + X-Correlation-Id"| Gateway
+    Gateway -->|"lb://CHARGER-SLOT-SERVICE (/api/chargers/**)"| Charger
+    Gateway -->|"lb://GRID-PRICING-SERVICE (/api/grid/**)"| Grid
+    Gateway -->|"lb://SESSION-BILLING-SERVICE (/api/sessions/**)"| Session
+
+    Session -->|"OpenFeign (check port, lock, release)"| Charger
+    Session -->|"OpenFeign (surge quote & overload check)"| Grid
+
+    Gateway -.->|"Register / Discover"| Eureka
+    Session -.->|"Register / Discover"| Eureka
+    Charger -.->|"Register / Discover"| Eureka
+    Grid -.->|"Register / Discover"| Eureka
+
+    Session --> DBSession
+    Charger --> DBCharger
+    Grid --> DBGrid
+```
+
+### User Data Flow (Booking, Billing & TTL Recovery)
+
+```mermaid
+sequenceDiagram
+    actor Driver as Driver / UI
+    participant GW as api-gateway (:8080)
+    participant SB as session-billing-service (:8083)
+    participant CS as charger-slot-service (:8081)
+    participant GP as grid-pricing-service (:8082)
+
+    Driver->>GW: POST /api/sessions (driverId, portId)
+    Note over GW: CorrelationFilter attaches X-Correlation-Id
+    GW->>SB: Forward POST /api/sessions
+    SB->>SB: Check existing ACTIVE session (409 if active)
+    SB->>CS: GET /api/chargers/{portId} (verify AVAILABLE)
+    SB->>GP: POST /api/grid/quote
+    alt Grid load >= 90%
+        GP-->>SB: 422 Unprocessable Entity
+        SB-->>Driver: 422 Grid Overload
+    else Grid load < 90%
+        GP-->>SB: 1.5x (>=75%) or 1.0x rate quote
+        SB->>CS: POST /api/chargers/lock (PESSIMISTIC_WRITE)
+        CS-->>SB: RESERVED + 5-min TTL lockToken
+        SB->>SB: Save ChargingSession (ACTIVE)
+        alt Local DB save fails
+            SB->>CS: POST /api/chargers/release (compensate lock)
+        end
+        SB-->>GW: 201 Created (sessionCode, lockToken, rate)
+        GW-->>Driver: 201 Created + X-Correlation-Id
+    end
+
+    alt Driver Completes or Cancels
+        Driver->>GW: POST /api/sessions/{code}/complete or /cancel
+        GW->>SB: Update status (COMPLETED / CANCELLED) & compute kWh bill
+        SB->>CS: POST /api/chargers/release
+        CS-->>SB: Port AVAILABLE
+        SB-->>Driver: 200 OK
+    else 5-Min TTL Expires
+        CS->>CS: "@Scheduled expireStaleLocks() releases expired holds"
+    end
+```
+
 | Service | Port | Responsibility | Isolated DB |
 | :--- | :--- | :--- | :--- |
 | `eureka-server` | `8761` | Service registry | None |
