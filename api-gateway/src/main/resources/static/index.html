@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoltSlot API &amp; Scenario Tester</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; color: #111; background: #fff; font-size: 14px; }
+    h1 { font-size: 18px; margin: 0 0 4px; }
+    h2 { font-size: 15px; margin: 16px 0 8px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+    input, select, textarea, button { font: inherit; padding: 5px 8px; border: 1px solid #bbb; border-radius: 3px; }
+    button { cursor: pointer; background: #f3f4f6; }
+    button:hover { background: #e5e7eb; }
+    textarea { width: 100%; font-family: monospace; font-size: 12px; }
+    pre { background: #f8fafc; border: 1px solid #ddd; padding: 10px; overflow: auto; max-height: 240px; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 12px; }
+    th, td { border: 1px solid #ddd; padding: 5px 8px; text-align: left; }
+    th { background: #f8fafc; }
+    .meta { font-family: monospace; font-size: 12px; color: #333; margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <h1>VoltSlot — Simple API &amp; Scenario Tester</h1>
+  <div class="meta">Gateway: <code>http://localhost:8080</code> | Refresh: <button onclick="refreshAll()">Reload Tables</button></div>
+
+  <h2>1. Quick Scenarios</h2>
+  <div class="row">
+    Driver: <input id="driverId" value="driver-01" style="width:100px" />
+    Port: <select id="portSelect"></select>
+    <button onclick="bookSelected()">Book Selected</button>
+    <button onclick="bookByZone('ZONE-NORTH')">Normal (ZONE-NORTH)</button>
+    <button onclick="bookByZone('ZONE-DOWNTOWN')">Surge 1.5x (ZONE-DOWNTOWN)</button>
+    <button onclick="bookByZone('ZONE-AIRPORT')">Overload 422 (ZONE-AIRPORT)</button>
+    <button onclick="testDoubleBooking()">Test Overbooking (409)</button>
+  </div>
+
+  <h2>2. Custom Request Runner</h2>
+  <div class="row">
+    <select id="reqMethod" style="width:90px">
+      <option>GET</option>
+      <option selected>POST</option>
+    </select>
+    <input id="reqPath" value="/api/sessions" style="flex:1; min-width:240px; font-family:monospace" />
+    <button onclick="sendCustom()">Send Request</button>
+  </div>
+  <textarea id="reqBody" rows="3">{"driverId":"driver-01","portId":1}</textarea>
+
+  <h2>3. Service Transfer &amp; Response</h2>
+  <div class="meta" id="transferInfo">No request sent yet.</div>
+  <pre id="responseBox">Response JSON will appear here...</pre>
+
+  <h2>4. Substation Grid Load</h2>
+  <table>
+    <thead><tr><th>Zone</th><th>Load / Max (kW)</th><th>Tier</th><th>Action</th></tr></thead>
+    <tbody id="substationBody"></tbody>
+  </table>
+
+  <h2>5. Charger Ports (Pessimistic Lock + 5m TTL)</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Port</th><th>Zone</th><th>Power</th><th>Status</th><th>Action</th></tr></thead>
+    <tbody id="chargerBody"></tbody>
+  </table>
+
+  <h2>6. Charging Sessions</h2>
+  <table>
+    <thead><tr><th>Session</th><th>Driver</th><th>Port</th><th>Rate/kWh</th><th>Status</th><th>Total</th><th>Action</th></tr></thead>
+    <tbody id="sessionBody"></tbody>
+  </table>
+
+  <script>
+    let ports = [];
+
+    function describeTransfer(method, path) {
+      if (path.startsWith('/api/sessions')) {
+        if (method === 'POST' && path === '/api/sessions') {
+          return 'Browser -> api-gateway (:8080) -> session-billing-service (:8083) -> charger-slot-service (:8081) + grid-pricing-service (:8082)';
+        }
+        if (method === 'POST') {
+          return 'Browser -> api-gateway (:8080) -> session-billing-service (:8083) -> charger-slot-service (:8081) [releaseLock]';
+        }
+        return 'Browser -> api-gateway (:8080) -> session-billing-service (:8083)';
+      }
+      if (path.startsWith('/api/chargers')) {
+        return 'Browser -> api-gateway (:8080) -> charger-slot-service (:8081)';
+      }
+      if (path.startsWith('/api/grid')) {
+        return 'Browser -> api-gateway (:8080) -> grid-pricing-service (:8082)';
+      }
+      return 'Browser -> api-gateway (:8080)';
+    }
+
+    async function callApi(method, path, bodyObj) {
+      const start = performance.now();
+      const opts = { method, headers: {} };
+      if (bodyObj !== undefined && bodyObj !== null) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj);
+      }
+      const res = await fetch(path, opts);
+      const ms = Math.round(performance.now() - start);
+      const corr = res.headers.get('X-Correlation-Id') || '-';
+      const text = await res.text();
+      let parsed = text;
+      try { parsed = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+
+      document.getElementById('transferInfo').textContent =
+        `${method} ${path} | Status: ${res.status} | ${ms}ms | X-Correlation-Id: ${corr} | Transfer: ${describeTransfer(method, path)}`;
+      document.getElementById('responseBox').textContent = parsed || '(empty)';
+      return { ok: res.ok, status: res.status, text };
+    }
+
+    async function bookSelected() {
+      const driverId = document.getElementById('driverId').value.trim();
+      const portId = Number(document.getElementById('portSelect').value);
+      await callApi('POST', '/api/sessions', { driverId, portId });
+      await refreshAll();
+    }
+
+    async function bookByZone(zone) {
+      const p = ports.find(x => x.zoneCode === zone && x.status === 'AVAILABLE') || ports.find(x => x.zoneCode === zone);
+      if (!p) {
+        document.getElementById('responseBox').textContent = 'No port found for ' + zone;
+        return;
+      }
+      const driverId = document.getElementById('driverId').value.trim();
+      await callApi('POST', '/api/sessions', { driverId, portId: p.id });
+      await refreshAll();
+    }
+
+    async function testDoubleBooking() {
+      const portId = Number(document.getElementById('portSelect').value || 1);
+      await callApi('POST', '/api/sessions', { driverId: 'driver-a', portId });
+      await callApi('POST', '/api/sessions', { driverId: 'driver-b', portId });
+      await refreshAll();
+    }
+
+    async function sendCustom() {
+      const method = document.getElementById('reqMethod').value;
+      const path = document.getElementById('reqPath').value.trim();
+      const body = method === 'GET' ? null : document.getElementById('reqBody').value;
+      await callApi(method, path, body);
+      await refreshAll();
+    }
+
+    async function setLoad(zone, kw) {
+      await callApi('POST', `/api/grid/substations/${zone}/load`, { currentLoadKw: kw });
+      await refreshAll();
+    }
+
+    async function completeSession(code) {
+      await callApi('POST', `/api/sessions/${code}/complete`, { kwhDelivered: 40.0 });
+      await refreshAll();
+    }
+
+    async function cancelSession(code) {
+      await callApi('POST', `/api/sessions/${code}/cancel`, {});
+      await refreshAll();
+    }
+
+    async function refreshAll() {
+      const [chargers, subs, sessions] = await Promise.all([
+        fetch('/api/chargers').then(r => r.json()).catch(() => []),
+        fetch('/api/grid/substations').then(r => r.json()).catch(() => []),
+        fetch('/api/sessions').then(r => r.json()).catch(() => [])
+      ]);
+
+      ports = Array.isArray(chargers) ? chargers : [];
+      document.getElementById('portSelect').innerHTML = ports.map(p =>
+        `<option value="${p.id}">#${p.id} ${p.portCode} (${p.zoneCode} - ${p.status})</option>`
+      ).join('');
+
+      document.getElementById('substationBody').innerHTML = (Array.isArray(subs) ? subs : []).map(s =>
+        `<tr>
+          <td>${s.zoneCode}</td>
+          <td>${s.currentLoadKw} / ${s.maxCapacityKw} (${s.utilizationPct}%)</td>
+          <td>${s.pricingTier}</td>
+          <td>
+            <button onclick="setLoad('${s.zoneCode}', 100)">Set 100kW</button>
+            <button onclick="setLoad('${s.zoneCode}', ${Math.round(s.maxCapacityKw * 0.8)})">Set 80%</button>
+            <button onclick="setLoad('${s.zoneCode}', ${Math.round(s.maxCapacityKw * 0.95)})">Set 95%</button>
+          </td>
+        </tr>`
+      ).join('');
+
+      document.getElementById('chargerBody').innerHTML = ports.map(p =>
+        `<tr>
+          <td>${p.id}</td><td>${p.portCode}</td><td>${p.zoneCode}</td><td>${p.powerKw}kW</td><td>${p.status}</td>
+          <td><button onclick="callApi('GET','/api/chargers/${p.id}')">Inspect</button></td>
+        </tr>`
+      ).join('');
+
+      document.getElementById('sessionBody').innerHTML = (Array.isArray(sessions) ? sessions : []).map(s =>
+        `<tr>
+          <td>${s.sessionCode}</td><td>${s.driverId}</td><td>${s.portCode}</td><td>$${s.ratePerKwh}</td><td>${s.status}</td>
+          <td>${s.totalAmountUsd != null ? '$' + s.totalAmountUsd : '-'}</td>
+          <td>${s.status === 'ACTIVE'
+            ? `<button onclick="completeSession('${s.sessionCode}')">Complete (40kWh)</button> <button onclick="cancelSession('${s.sessionCode}')">Cancel</button>`
+            : '-'}</td>
+        </tr>`
+      ).join('');
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

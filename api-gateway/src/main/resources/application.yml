@@ -1,0 +1,42 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+          routes:
+            - id: charger-slot-route
+              uri: lb://charger-slot-service
+              predicates:
+                - Path=/api/chargers/**
+            - id: grid-pricing-route
+              uri: lb://grid-pricing-service
+              predicates:
+                - Path=/api/grid/**
+            - id: session-billing-route
+              uri: lb://session-billing-service
+              predicates:
+                - Path=/api/sessions/**
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+  endpoint:
+    health:
+      show-details: when-authorized
